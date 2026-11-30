@@ -56,10 +56,19 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.core.content.res.ResourcesCompat
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -72,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.game.AssetManager
 import com.example.game.BusView
+import com.example.game.COLOR_SHUFFLE_FLASH_DURATION
 import com.example.game.ConveyorPassenger
 import com.example.game.ConveyorSegment
 import com.example.game.DEPART_CLOSE_FRACTION
@@ -255,17 +265,31 @@ private fun computeLotMetrics(
   if (isOrthographic) {
     val spanX = gridCols.toFloat().coerceAtLeast(4f)
     val spanY = gridRows.toFloat().coerceAtLeast(4f)
-    val cellByW = (widthPx * 0.80f) / spanX
-    val cellByH = (heightPx * 0.84f) / spanY
+    val fillW =
+      when {
+        gridCols == 14 && gridRows == 16 -> 0.91f
+        gridCols == 12 && gridRows == 13 -> 0.86f
+        else -> 0.80f
+      }
+    val fillH =
+      when {
+        gridCols == 14 && gridRows == 16 -> 0.965f
+        gridCols == 12 && gridRows == 13 -> 0.88f
+        else -> 0.84f
+      }
+    val cellByW = (widthPx * fillW) / spanX
+    val cellByH = (heightPx * fillH) / spanY
     val cellPx = min(cellByW, cellByH).coerceIn(14f * density, 44f * density)
     val gapPx = (cellPx * 0.14f).coerceIn(2.5f * density, 5.5f * density)
+    val centerXFrac = if (gridCols == 14 && gridRows == 16) 0.493f else 0.495f
+    val centerYFrac = if (gridCols == 14 && gridRows == 16) 0.484f else 0.515f
     return LotMetrics(
       cellPx = cellPx,
       stride = cellPx,
       gapPx = gapPx,
       cellBoxPx = cellPx - gapPx,
-      centerX = widthPx * 0.495f,
-      centerY = heightPx * 0.515f,
+      centerX = widthPx * centerXFrac,
+      centerY = heightPx * centerYFrac,
       gridCols = gridCols,
       gridRows = gridRows,
       isOrthographic = true,
@@ -518,13 +542,6 @@ private fun DrawScope.drawPassengerAsset(
         pivot = Offset.Zero,
       )
     }) {
-      // Subtle ambient-occlusion contour behind full figure so densely packed rows stay distinct
-      drawOval(
-        color = Color.Black.copy(alpha = 0.16f * alpha),
-        topLeft = Offset(-drawW * 0.29f, -fullH * 0.44f),
-        size = Size(drawW * 0.58f, fullH * 0.58f),
-      )
-
       val splitSrcY = (cellH * 0.485f).roundToInt().coerceIn(1, cellH - 1)
       val bodyDstH = (fullH * 0.50f).roundToInt().coerceAtLeast(1)
       val neckY = -fullH * 0.03f
@@ -968,24 +985,6 @@ fun WaitingSlotsRow(
               )
             }
           }
-        } else if (slot.kind == SlotKind.VIP && isVipSelectionActive && occupant == null) {
-          Canvas(modifier = Modifier.fillMaxSize()) {
-            rotate(SLOT_CARD_TILT_DEG, pivot = Offset(size.width * 0.5f, size.height * 0.5f)) {
-              drawRoundRect(
-                color = GoldCoin.copy(alpha = 0.28f),
-                topLeft = Offset(size.width * 0.12f, size.height * 0.11f),
-                size = Size(size.width * 0.76f, size.height * 0.78f),
-                cornerRadius = CornerRadius(8.dp.toPx()),
-              )
-              drawRoundRect(
-                color = Color(0xFFFFF176),
-                topLeft = Offset(size.width * 0.12f, size.height * 0.11f),
-                size = Size(size.width * 0.76f, size.height * 0.78f),
-                cornerRadius = CornerRadius(8.dp.toPx()),
-                style = Stroke(width = 2.4.dp.toPx()),
-              )
-            }
-          }
         } else if (slot.kind == SlotKind.VIP && slot.unlocked && occupant == null) {
           Box(
             modifier =
@@ -1055,13 +1054,19 @@ fun WaitingSlotsRow(
 
       if (showOccupant) {
         val remaining = (occupant.capacity - occupant.boardedCount).coerceAtLeast(0)
+        val cardH = h * 0.0725f
+        val tiltRad = (SLOT_CARD_TILT_DEG * PI / 180.0).toFloat()
+        val pillW = w * 0.088f
+        val pillH = (pillW * (19f / 60f)).coerceAtLeast(13.dp)
+        val bottomCx = cx - cardH * 0.5f * sin(tiltRad)
+        val bottomY = h * SLOT_CARD_CENTER_Y_NORM + cardH * 0.5f * cos(tiltRad) + 2.dp
         BusSeatCounterPill(
           countText = remaining.toString(),
           busColor = occupant.color,
           modifier =
             Modifier
-              .offset(x = cx - bayWidth * 0.50f, y = cy + bayHeight * 0.48f)
-              .width(bayWidth),
+              .offset(x = bottomCx - pillW * 0.5f, y = bottomY)
+              .size(width = pillW, height = pillH),
         )
       }
     }
@@ -1074,66 +1079,86 @@ private fun BusSeatCounterPill(
   busColor: VehicleColor,
   modifier: Modifier = Modifier,
 ) {
-  val density = LocalDensity.current.density
-  val topColor =
-    if (busColor == VehicleColor.WHITE) Color(0xFFF7FAFF)
-    else lerp(busColor.highlight, busColor.fill, 0.32f)
-  val mainColor =
-    if (busColor == VehicleColor.WHITE) Color(0xFFD7E1F0)
-    else busColor.fill
-  val shadowColor =
-    if (busColor == VehicleColor.WHITE) Color(0xFF7D8BA3)
-    else busColor.shade
-  val strokeWidthPx = (2.6f * density).coerceAtLeast(4.5f)
-  val numberBaseStyle =
-    MaterialTheme.typography.labelSmall.copy(
-      fontSize = 12.sp,
-      fontFamily = FredokaFontFamily,
-      fontWeight = FontWeight.ExtraBold,
-      letterSpacing = 0.2.sp,
+  val pillColor =
+    when (busColor) {
+      VehicleColor.GREEN -> Color(0xFF6BB715)
+      VehicleColor.RED -> Color(0xFFE52D49)
+      VehicleColor.WHITE -> Color(0xFFE2E3E2)
+      VehicleColor.BLUE -> Color(0xFF217EFF)
+      VehicleColor.YELLOW -> Color(0xFFF6CA08)
+      VehicleColor.PINK -> Color(0xFFF54291)
+      VehicleColor.PURPLE -> Color(0xFF8C42E8)
+      VehicleColor.CYAN -> Color(0xFF1BD4E0)
+      VehicleColor.ORANGE -> Color(0xFFFA800A)
+      else -> busColor.fill
+    }
+
+  val context = LocalContext.current
+  val digitTypeface =
+    remember(context) {
+      val base = ResourcesCompat.getFont(context, R.font.fredoka) ?: Typeface.DEFAULT_BOLD
+      Typeface.create(base, Typeface.BOLD)
+    }
+
+  Canvas(
+    modifier =
+      modifier
+        .semantics { contentDescription = "$countText remaining" }
+        .testTag("slot_counter_pill"),
+  ) {
+    val wPx = size.width
+    val hPx = size.height
+    val corner = CornerRadius(hPx * 0.28f, hPx * 0.28f)
+
+    drawRoundRect(
+      color = pillColor,
+      topLeft = Offset.Zero,
+      size = size,
+      cornerRadius = corner,
     )
 
-  Box(modifier = modifier, contentAlignment = Alignment.Center) {
-    // 3D colored shadow pill matching the bus color
-    Box(
-      modifier =
-        Modifier
-          .clip(RoundedCornerShape(6.dp))
-          .background(shadowColor)
-          .padding(bottom = 2.dp)
-          .clip(RoundedCornerShape(5.5.dp))
-          .background(Brush.verticalGradient(colors = listOf(topColor, mainColor)))
-          .border(1.1.dp, shadowColor.copy(alpha = 0.95f), RoundedCornerShape(5.5.dp))
-          .padding(horizontal = 8.dp, vertical = 1.dp),
-      contentAlignment = Alignment.Center,
-    ) {
-      Box(contentAlignment = Alignment.Center) {
-        Text(
-          text = countText,
-          style =
-            numberBaseStyle.copy(
-              drawStyle = Stroke(width = strokeWidthPx * 1.15f, join = StrokeJoin.Round),
-            ),
-          color = Color(0xCC0C1426),
-          maxLines = 1,
-          modifier = Modifier.offset(y = 0.8.dp),
-        )
-        Text(
-          text = countText,
-          style =
-            numberBaseStyle.copy(
-              drawStyle = Stroke(width = strokeWidthPx, join = StrokeJoin.Round),
-            ),
-          color = Color(0xFF141C2E),
-          maxLines = 1,
-        )
-        Text(
-          text = countText,
-          style = numberBaseStyle,
-          color = Color.White,
-          maxLines = 1,
-        )
+    val paint =
+      Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = digitTypeface
+        textAlign = Paint.Align.CENTER
+        textSize = hPx * 0.90f
       }
+    val sampleBounds = android.graphics.Rect()
+    paint.getTextBounds("8", 0, 1, sampleBounds)
+    val refH = sampleBounds.height().toFloat().coerceAtLeast(1f)
+    val targetDigitH = hPx * 0.66f
+    paint.textSize = paint.textSize * (targetDigitH / refH)
+
+    val actualBounds = android.graphics.Rect()
+    paint.getTextBounds(countText, 0, countText.length, actualBounds)
+    val maxTextW = wPx * 0.84f
+    val measuredW = paint.measureText(countText)
+    if (measuredW > maxTextW && measuredW > 0f) {
+      paint.textSize = paint.textSize * (maxTextW / measuredW)
+      paint.getTextBounds(countText, 0, countText.length, actualBounds)
+    }
+
+    val centerX = wPx * 0.5f
+    val baselineY = hPx * 0.5f - (actualBounds.top + actualBounds.bottom) * 0.5f
+
+    val outlinePaint =
+      Paint(paint).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = (paint.textSize * 0.22f).coerceAtLeast(2.5f)
+        color = Color(0xFF0A0D12).toArgb()
+      }
+    val fillPaint =
+      Paint(paint).apply {
+        style = Paint.Style.FILL
+        color = android.graphics.Color.WHITE
+      }
+
+    drawIntoCanvas { canvas ->
+      val native = canvas.nativeCanvas
+      native.drawText(countText, centerX, baselineY, outlinePaint)
+      native.drawText(countText, centerX, baselineY, fillPaint)
     }
   }
 }
@@ -1153,6 +1178,7 @@ fun ParkingLotCanvas(
   modifier: Modifier = Modifier,
   isOrthographicLot: Boolean = false,
   isVipSelectionActive: Boolean = false,
+  uprightMysteryGlyph: Boolean = true,
 ) {
   val assets = rememberAssetManager()
   val textMeasurer = rememberTextMeasurer()
@@ -1236,12 +1262,22 @@ fun ParkingLotCanvas(
       var tutorialTargetCenter: Offset? = null
       for (v in lotVehicles) {
         val shakeJitter =
-          if (v.shakePhase > 0f) sin(v.shakePhase * 28.0).toFloat() * 3.dp.toPx() * v.shakePhase else 0f
+          if (v.shakePhase > 0f && !v.isHitWobble && v.bumpDurationSec < 0.27f) {
+            sin(v.shakePhase * 28.0).toFloat() * 3.dp.toPx() * v.shakePhase
+          } else {
+            0f
+          }
         val (sdx, sdy) =
           if (isOrthographicLot) v.effectiveDx to v.effectiveDy
           else isoScreenDirection(v.direction)
-        val bx = v.x + (if (isOrthographicLot) v.effectiveDx else v.direction.dx) * v.bumpOffset
-        val by = v.y + (if (isOrthographicLot) v.effectiveDy else v.direction.dy) * v.bumpOffset
+        val moveDx =
+          if (v.bumpDirX != 0f || v.bumpDirY != 0f) v.bumpDirX
+          else if (isOrthographicLot) v.effectiveDx else v.direction.dx
+        val moveDy =
+          if (v.bumpDirX != 0f || v.bumpDirY != 0f) v.bumpDirY
+          else if (isOrthographicLot) v.effectiveDy else v.direction.dy
+        val bx = v.x + moveDx * v.bumpOffset
+        val by = v.y + moveDy * v.bumpOffset
         val basePos = m.isoToScreen(bx, by)
         val cx = basePos.x - sdy * shakeJitter
         val liftPx = v.shuffleLiftOffset * cellPx
@@ -1256,23 +1292,6 @@ fun ParkingLotCanvas(
           )
         }
 
-        if (isVipSelectionActive && v.stage == VehicleStage.IN_LOT) {
-          val pulse = 0.88f + 0.14f * handBob
-          val haloW = cellPx * 1.48f * pulse
-          val haloH = cellPx * 1.05f * pulse
-          drawOval(
-            color = GoldCoin.copy(alpha = 0.24f + 0.16f * handBob),
-            topLeft = Offset(cx - haloW * 0.5f, cy - haloH * 0.5f),
-            size = Size(haloW, haloH),
-          )
-          drawOval(
-            color = Color(0xFFFFF59D).copy(alpha = 0.78f + 0.22f * handBob),
-            topLeft = Offset(cx - haloW * 0.5f, cy - haloH * 0.5f),
-            size = Size(haloW, haloH),
-            style = Stroke(width = 2.2.dp.toPx()),
-          )
-        }
-
         if (isOrthographicLot) {
           drawOrthoLotBusSprite(
             assets = assets,
@@ -1281,6 +1300,7 @@ fun ParkingLotCanvas(
             center = Offset(cx, cy),
             cellPx = cellPx,
             angleOverrideDeg = v.shuffleRenderAngleDeg,
+            uprightMysteryGlyph = uprightMysteryGlyph,
           )
         } else {
           drawIsoLotBusSprite(
@@ -1408,9 +1428,10 @@ private fun DrawScope.drawIsoLotBusSprite(
   // Exact uniform cell-space scale matching IsoProjection.PX_PER_CELL inside SPRITE_SIZE_PX
   val drawSize = cellPx * (IsoProjection.SPRITE_SIZE_PX / IsoProjection.PX_PER_CELL) * v.squashFactor
 
+  val totalRotateDeg = residualDeg + v.hitWobbleTiltDeg
   withTransform({
-    if (residualDeg != 0f) {
-      rotate(degrees = residualDeg, pivot = center)
+    if (totalRotateDeg != 0f) {
+      rotate(degrees = totalRotateDeg, pivot = center)
     }
   }) {
     drawImage(
@@ -1433,6 +1454,24 @@ private fun DrawScope.drawIsoLotBusSprite(
       style = Stroke(width = 2.dp.toPx()),
     )
   }
+
+  if (v.colorShuffleFlashTimer > 0f) {
+    val p = (1f - (v.colorShuffleFlashTimer / COLOR_SHUFFLE_FLASH_DURATION)).coerceIn(0f, 1f)
+    val sheenAlpha = sin(p * PI).toFloat() * 0.44f
+    val wFlash = cellPx * 1.38f
+    val hFlash = cellPx * 0.96f
+    drawOval(
+      color = Color.White.copy(alpha = sheenAlpha * 0.72f),
+      topLeft = Offset(center.x - wFlash * 0.5f, center.y - hFlash * 0.5f),
+      size = Size(wFlash, hFlash),
+    )
+    drawOval(
+      color = Color(0xFFFFF6C2).copy(alpha = sheenAlpha),
+      topLeft = Offset(center.x - wFlash * 0.5f, center.y - hFlash * 0.5f),
+      size = Size(wFlash, hFlash),
+      style = Stroke(width = 1.6.dp.toPx()),
+    )
+  }
 }
 
 private fun DrawScope.drawOrthoLotBusSprite(
@@ -1446,6 +1485,7 @@ private fun DrawScope.drawOrthoLotBusSprite(
   widthOverrideCells: Float? = null,
   scaleMul: Float = 1f,
   alpha: Float = 1f,
+  uprightMysteryGlyph: Boolean = true,
 ) {
   val renderAngle = angleOverrideDeg ?: v.effectiveAngleDeg
   val normAngle = ((renderAngle % 360f) + 360f) % 360f
@@ -1458,14 +1498,16 @@ private fun DrawScope.drawOrthoLotBusSprite(
       lengthInCells = lengthOverrideCells ?: v.lengthInCells,
       widthInCells = widthOverrideCells ?: v.widthInCells,
       isMystery = v.isMystery,
+      uprightMysteryGlyph = uprightMysteryGlyph,
     )
   val drawSize =
     cellPx * (com.example.game.OrthoProjection.SPRITE_SIZE_PX / com.example.game.OrthoProjection.PX_PER_CELL) *
       v.squashFactor * scaleMul
 
+  val totalRotateDeg = residualDeg + v.hitWobbleTiltDeg
   withTransform({
-    if (residualDeg != 0f) {
-      rotate(degrees = residualDeg, pivot = center)
+    if (totalRotateDeg != 0f) {
+      rotate(degrees = totalRotateDeg, pivot = center)
     }
   }) {
     drawImage(
@@ -1495,6 +1537,31 @@ private fun DrawScope.drawOrthoLotBusSprite(
         size = Size(fw, fh),
         cornerRadius = CornerRadius(fh * 0.25f),
         style = Stroke(width = 2.dp.toPx()),
+      )
+    }
+  }
+
+  if (v.colorShuffleFlashTimer > 0f) {
+    val p = (1f - (v.colorShuffleFlashTimer / COLOR_SHUFFLE_FLASH_DURATION)).coerceIn(0f, 1f)
+    val sheenAlpha = sin(p * PI).toFloat() * 0.44f
+    val fw = v.lengthInCells * cellPx * 0.94f
+    val fh = v.widthInCells * cellPx * 0.94f
+    withTransform({
+      translate(center.x, center.y)
+      rotate(renderAngle, pivot = Offset.Zero)
+    }) {
+      drawRoundRect(
+        color = Color.White.copy(alpha = sheenAlpha * 0.68f),
+        topLeft = Offset(-fw * 0.5f, -fh * 0.5f),
+        size = Size(fw, fh),
+        cornerRadius = CornerRadius(fh * 0.25f),
+      )
+      drawRoundRect(
+        color = Color(0xFFFFF6C2).copy(alpha = sheenAlpha),
+        topLeft = Offset(-fw * 0.5f, -fh * 0.5f),
+        size = Size(fw, fh),
+        cornerRadius = CornerRadius(fh * 0.25f),
+        style = Stroke(width = 1.6.dp.toPx()),
       )
     }
   }
@@ -1607,10 +1674,10 @@ private fun DrawScope.drawOpenTopBusBody(
   val curTop = openCenterY - curH * 0.5f
   val cornerRadius = CornerRadius(min(curW, fullOpenW) * 0.14f)
 
-  // Always keep the recessed sunroof bright in the bus's exact matching color (never dull/darkened when seated)
-  val sunTopColor = lerp(vehicle.color.roofMain, vehicle.color.roofDark, 0.16f)
-  val sunMidColor = vehicle.color.roofMain
-  val sunBotColor = lerp(vehicle.color.roofMain, vehicle.color.roofLight, 0.24f)
+  // Recessed cabin interior shaded gently in the bus's matching hue so bright 3D heads pop cleanly with zero dark border
+  val sunTopColor = lerp(vehicle.color.roofMain, vehicle.color.roofDark, 0.36f)
+  val sunMidColor = lerp(vehicle.color.roofMain, vehicle.color.roofDark, 0.24f)
+  val sunBotColor = lerp(vehicle.color.roofMain, vehicle.color.roofDark, 0.12f)
 
   drawRoundRect(
     brush =
@@ -1634,14 +1701,16 @@ private fun DrawScope.drawOpenTopBusBody(
   val unit = min(colPitch, rowPitch)
 
   if (visibleHeads > 0 && open > 0.20f) {
-    // Big chubby 3D seated passenger heads packed 4-per-row edge-to-edge across the cabin
-    val headR = (unit * 0.485f).coerceAtLeast(2.3.dp.toPx())
-    val contourColor = lerp(vehicle.color.roofDark, Color(0xFF080D18), 0.52f)
-    val highlightPeak = lerp(vehicle.color.roofLight, Color.White, 0.45f)
-    val midBodyColor = lerp(vehicle.color.roofLight, vehicle.color.roofMain, 0.34f)
-    val edgeShadeColor = lerp(vehicle.color.roofMain, vehicle.color.roofDark, 0.40f)
-    val outlineStrokeW = (headR * 0.14f).coerceAtLeast(0.65.dp.toPx())
-    val shineR = (headR * 0.26f).coerceAtLeast(0.9f)
+    // Smooth, luminous, completely borderless 3D chibi passenger heads packed 4-per-row cleanly inside the open cabin
+    val headR = (unit * 0.42f).coerceAtLeast(1.8f)
+    val highlightPeak =
+      if (vehicle.color == VehicleColor.WHITE) Color.White
+      else lerp(vehicle.color.roofLight, Color.White, 0.16f)
+    val upperTint = lerp(vehicle.color.roofLight, vehicle.color.roofMain, 0.25f)
+    val midBodyColor = vehicle.color.roofMain
+    val edgeBodyColor = lerp(vehicle.color.roofMain, vehicle.color.roofDark, 0.34f)
+    val shoulderColor = lerp(vehicle.color.roofMain, vehicle.color.roofDark, 0.18f)
+    val shineR = (headR * 0.19f).coerceAtLeast(0.65f)
 
     clipRect(
       left = curLeft + 0.8f,
@@ -1658,52 +1727,34 @@ private fun DrawScope.drawOpenTopBusBody(
           if (seatIdx >= visibleHeads) break
           val sx = gridStartX + c * colPitch
 
-          // 1. Chubby seated shoulders tucked below/behind the big head
-          val shW = headR * 1.98f
-          val shH = headR * 1.06f
-          val shTop = sy + headR * 0.12f
+          // 1. Soft hue-matched seated shoulders tucked cleanly beneath the head (zero dark border)
+          val shW = headR * 1.48f
+          val shH = headR * 0.72f
+          val shTop = sy + headR * 0.16f
           drawOval(
-            color = contourColor,
-            topLeft = Offset(sx - shW * 0.5f - outlineStrokeW * 0.6f, shTop - outlineStrokeW * 0.4f),
-            size = Size(shW + outlineStrokeW * 1.2f, shH + outlineStrokeW),
-          )
-          drawOval(
-            color = midBodyColor,
+            color = shoulderColor,
             topLeft = Offset(sx - shW * 0.5f, shTop),
             size = Size(shW, shH),
           )
 
-          // 2. Dark shadow/contour rim around the big head so all 4 heads in a row stay crisp
+          // 2. Smooth borderless 3D spherical chibi head (richly saturated hue with clean 3D depth)
           val headCenter = Offset(sx, sy - headR * 0.06f)
-          drawCircle(
-            color = contourColor,
-            radius = headR + outlineStrokeW * 0.9f,
-            center = Offset(headCenter.x, headCenter.y + headR * 0.12f),
-          )
-
-          // 3. Large chubby 3D glossy head
           drawCircle(
             brush =
               Brush.radialGradient(
-                colors = listOf(highlightPeak, vehicle.color.roofLight, midBodyColor, edgeShadeColor),
+                colors = listOf(highlightPeak, upperTint, midBodyColor, edgeBodyColor),
                 center = Offset(headCenter.x - headR * 0.28f, headCenter.y - headR * 0.30f),
-                radius = (headR * 1.38f).coerceAtLeast(1f),
+                radius = (headR * 1.32f).coerceAtLeast(1f),
               ),
             radius = headR,
             center = headCenter,
           )
-          drawCircle(
-            color = contourColor.copy(alpha = 0.72f),
-            radius = headR,
-            center = headCenter,
-            style = Stroke(width = outlineStrokeW),
-          )
 
-          // 4. Glossy specular crown shine
+          // 3. Subtle crisp specular crown dot
           drawCircle(
-            color = Color.White.copy(alpha = 0.88f),
+            color = Color.White.copy(alpha = 0.34f),
             radius = shineR,
-            center = Offset(headCenter.x - headR * 0.30f, headCenter.y - headR * 0.32f),
+            center = Offset(headCenter.x - headR * 0.28f, headCenter.y - headR * 0.30f),
           )
           seatIdx++
         }
@@ -1967,6 +2018,7 @@ fun PlayfieldEffectsOverlay(
   modifier: Modifier = Modifier,
   isOrthographicLot: Boolean = false,
   vipHelicopter: VipHelicopterState? = null,
+  uprightMysteryGlyph: Boolean = true,
 ) {
   val assets = rememberAssetManager()
   val textMeasurer = rememberTextMeasurer()
@@ -2148,6 +2200,7 @@ fun PlayfieldEffectsOverlay(
             angleOverrideDeg = sampled.angleDeg,
             scaleMul = driveScaleMul,
             alpha = driveAlpha,
+            uprightMysteryGlyph = uprightMysteryGlyph,
           )
         } else {
           val blendStart = (exitPath.exitStraightEndDistPx - 8.dp.toPx()).coerceAtLeast(0f)
@@ -2252,10 +2305,133 @@ fun PlayfieldEffectsOverlay(
     // 3. Confetti, collision smoke puffs, impact sparks & dust particles
     val smokeSheet = assets.getExhaustPuffSheet()
     for (pt in particles) {
+      if (pt.delaySec > 0f) continue
       val alpha = (pt.life / pt.maxLife).coerceIn(0f, 1f)
+      val ageProgress = (1f - alpha).coerceIn(0f, 1f)
       val px = pt.x * w
       val py = pt.y * h
       when {
+        pt.isStarburstFlash -> {
+          val coreAlpha = (1f - ageProgress).coerceIn(0f, 1f)
+          val coreRadius = (7.5.dp.toPx() * (1f - ageProgress * 0.45f)).coerceAtLeast(1.dp.toPx())
+          drawCircle(
+            color = Color.White.copy(alpha = coreAlpha * 0.55f),
+            radius = coreRadius * 1.45f,
+            center = Offset(px, py),
+          )
+          drawCircle(
+            color = Color.White.copy(alpha = coreAlpha),
+            radius = coreRadius * 0.72f,
+            center = Offset(px, py),
+          )
+          val rayCount = 10
+          val maxRayDp = pt.sizeDp.dp.toPx()
+          val rayExtend = 0.28f + 0.72f * (1f - (1f - ageProgress) * (1f - ageProgress))
+          val innerStart = (1.5.dp.toPx() + ageProgress * 5.dp.toPx())
+          val baseRad = pt.rotationDeg * (PI / 180.0).toFloat()
+          for (i in 0 until rayCount) {
+            val angle = baseRad + (i.toFloat() / rayCount) * (2f * PI.toFloat())
+            val lenFactor = if (i % 2 == 0) 1.0f else 0.62f
+            val outerR = maxRayDp * lenFactor * rayExtend
+            if (outerR > innerStart) {
+              val dx = cos(angle)
+              val dy = sin(angle)
+              drawLine(
+                color = Color.White.copy(alpha = coreAlpha),
+                start = Offset(px + dx * innerStart, py + dy * innerStart),
+                end = Offset(px + dx * outerR, py + dy * outerR),
+                strokeWidth = (1.9.dp.toPx() * coreAlpha).coerceAtLeast(0.75.dp.toPx()),
+                cap = StrokeCap.Round,
+              )
+            }
+          }
+        }
+        pt.isExpandingRing -> {
+          val easeOut = 1f - (1f - ageProgress) * (1f - ageProgress)
+          val radius = 3.5.dp.toPx() + (pt.sizeDp.dp.toPx() - 3.5.dp.toPx()) * easeOut
+          val ringAlpha = (alpha * alpha * 0.50f).coerceIn(0f, 0.50f)
+          val strokeW = (3.8.dp.toPx() * (0.35f + 0.65f * alpha)).coerceAtLeast(1.dp.toPx())
+          drawCircle(
+            color = Color.White.copy(alpha = ringAlpha),
+            radius = radius,
+            center = Offset(px, py),
+            style = Stroke(width = strokeW),
+          )
+        }
+        pt.isTwinkleSparkle -> {
+          val twinkleScale = sin(ageProgress * PI).toFloat().coerceIn(0f, 1f)
+          val r = pt.sizeDp.dp.toPx() * (0.25f + 0.85f * twinkleScale)
+          val inner = r * 0.26f
+          val sparkAlpha = (twinkleScale * 1.15f).coerceIn(0f, 0.92f)
+          val sparkPath =
+            Path().apply {
+              moveTo(0f, -r)
+              quadraticTo(0f, 0f, r, 0f)
+              quadraticTo(0f, 0f, 0f, r)
+              quadraticTo(0f, 0f, -r, 0f)
+              quadraticTo(0f, 0f, 0f, -r)
+              close()
+            }
+          withTransform({
+            translate(px, py)
+            rotate(degrees = pt.rotationDeg, pivot = Offset.Zero)
+          }) {
+            drawCircle(
+              color = pt.color.copy(alpha = sparkAlpha * 0.34f),
+              radius = inner * 1.8f,
+              center = Offset.Zero,
+            )
+            drawPath(
+              path = sparkPath,
+              color = pt.color.copy(alpha = sparkAlpha),
+            )
+          }
+        }
+        pt.isYellowStar -> {
+          val popScale =
+            if (ageProgress < 0.22f) {
+              val t = ageProgress / 0.22f
+              0.35f + 0.80f * t
+            } else if (ageProgress < 0.36f) {
+              val t = (ageProgress - 0.22f) / 0.14f
+              1.15f - 0.15f * t
+            } else {
+              1.0f
+            }
+          val starAlpha =
+            if (ageProgress < 0.65f) 1f
+            else ((1f - ageProgress) / 0.35f).coerceIn(0f, 1f)
+          val outerR = pt.sizeDp.dp.toPx() * popScale
+          val innerR = outerR * 0.44f
+          val starPath = Path()
+          val rotRad = pt.rotationDeg * (PI / 180.0).toFloat()
+          for (i in 0 until 10) {
+            val r = if (i % 2 == 0) outerR else innerR
+            val a = rotRad - (PI.toFloat() * 0.5f) + i * (PI.toFloat() / 5f)
+            val vx = px + cos(a) * r
+            val vy = py + sin(a) * r
+            if (i == 0) starPath.moveTo(vx, vy) else starPath.lineTo(vx, vy)
+          }
+          starPath.close()
+          drawPath(
+            path = starPath,
+            color = pt.color.copy(alpha = starAlpha),
+          )
+          drawPath(
+            path = starPath,
+            color = Color(0xFFFFB800).copy(alpha = starAlpha * 0.75f),
+            style = Stroke(width = 1.dp.toPx(), join = StrokeJoin.Round),
+          )
+        }
+        pt.isTrailDot -> {
+          val dotAlpha = (alpha * 0.42f).coerceIn(0f, 0.42f)
+          val dotR = (pt.sizeDp.dp.toPx() * 0.5f * (0.65f + 0.35f * alpha)).coerceAtLeast(1.dp.toPx())
+          drawCircle(
+            color = Color.White.copy(alpha = dotAlpha),
+            radius = dotR,
+            center = Offset(px, py),
+          )
+        }
         pt.isConfetti -> {
           rotate(degrees = pt.life * 360f, pivot = Offset(px, py)) {
             drawRect(
@@ -2266,10 +2442,9 @@ fun PlayfieldEffectsOverlay(
           }
         }
         pt.isSmokePuff -> {
-          val ageProgress = (1f - alpha).coerceIn(0f, 1f)
           val puffSize = pt.sizeDp.dp.toPx() * (0.65f + ageProgress * 0.72f)
           val puffAlpha = (alpha * 1.15f).coerceIn(0f, 0.94f)
-          if (smokeSheet != null) {
+          if (smokeSheet != null && pt.sizeDp > 12f) {
             val frameIdx = (ageProgress * 8f).roundToInt().coerceIn(0, 8)
             drawStripFrame(
               sheet = smokeSheet,
@@ -2282,7 +2457,7 @@ fun PlayfieldEffectsOverlay(
             )
           } else {
             drawCircle(
-              color = pt.color.copy(alpha = puffAlpha * 0.85f),
+              color = pt.color.copy(alpha = puffAlpha * 0.62f),
               radius = puffSize * 0.45f,
               center = Offset(px, py),
             )
@@ -2318,22 +2493,46 @@ fun PlayfieldEffectsOverlay(
 
     // 4. Floating pop texts
     for (ft in floatingTexts) {
-      val alpha = (ft.life / ft.maxLife).coerceIn(0f, 1f)
-      val layout =
+      val progress = (1f - (ft.life / ft.maxLife)).coerceIn(0f, 1f)
+      val alpha =
+        if (progress < 0.55f) 1f
+        else ((1f - progress) / 0.45f).coerceIn(0f, 1f)
+      val popScale =
+        when {
+          progress < 0.16f -> 0.65f + (progress / 0.16f) * 0.50f
+          progress < 0.32f -> 1.15f - ((progress - 0.16f) / 0.16f) * 0.15f
+          else -> 1f
+        }
+      val baseStyle =
+        TextStyle(
+          fontFamily = FredokaFontFamily,
+          fontWeight = FontWeight.Bold,
+          fontSize = 18.sp,
+        )
+      val outlineLayout =
         textMeasurer.measure(
           text = ft.text,
           style =
-            TextStyle(
-              fontFamily = FredokaFontFamily,
-              fontWeight = FontWeight.Bold,
-              fontSize = 15.sp,
-              color = ft.color.copy(alpha = alpha),
+            baseStyle.copy(
+              color = OutlineInk.copy(alpha = alpha),
+              drawStyle = Stroke(width = 5.5f, join = StrokeJoin.Round),
             ),
         )
-      drawText(
-        textLayoutResult = layout,
-        topLeft = Offset(ft.x * w - layout.size.width / 2f, ft.y * h - layout.size.height / 2f),
-      )
+      val fillLayout =
+        textMeasurer.measure(
+          text = ft.text,
+          style = baseStyle.copy(color = ft.color.copy(alpha = alpha)),
+        )
+      val cx = ft.x * w
+      val cy = ft.y * h
+      withTransform({
+        translate(cx, cy)
+        scale(scaleX = popScale, scaleY = popScale, pivot = Offset.Zero)
+      }) {
+        val topLeft = Offset(-fillLayout.size.width / 2f, -fillLayout.size.height / 2f)
+        drawText(textLayoutResult = outlineLayout, topLeft = topLeft)
+        drawText(textLayoutResult = fillLayout, topLeft = topLeft)
+      }
     }
 
     // 5. VIP Helicopter Airlift + Spinning Blue Rotor (rendered cleanly above playfield)
@@ -2362,7 +2561,24 @@ fun PlayfieldEffectsOverlay(
       val hoverCablePx = 42.dp.toPx()
       val carryCablePx = 30.dp.toPx()
       val liftHeightPx = 18.dp.toPx()
-      val flyLeft = destPos.x <= startPos.x
+
+      val rawBusDeg =
+        if (airliftBus == null) {
+          0f
+        } else if (isOrthographicLot) {
+          airliftBus.effectiveAngleDeg
+        } else {
+          val (sdx, sdy) = isoScreenDirection(airliftBus.direction)
+          (atan2(sdy, sdx) * 180.0 / PI).toFloat()
+        }
+      val wrappedBusDeg = (((rawBusDeg % 360f) + 540f) % 360f) - 180f
+      val busFlyLeft = abs(wrappedBusDeg) > 90f
+      val busAlignedTiltDeg =
+        if (busFlyLeft) {
+          ((wrappedBusDeg + 360f) % 360f) - 180f
+        } else {
+          wrappedBusDeg
+        }
 
       var busPos: Offset? = null
       var busScaleLift = 1f
@@ -2370,20 +2586,22 @@ fun PlayfieldEffectsOverlay(
       var cableAttachFrac = 0f
       var cableStartY = 0f
       var heliPos: Offset
-      var bodyTiltDeg = 0f
+      var bodyTiltDeg = busAlignedTiltDeg
+      var phaseFlyLeft = busFlyLeft
+      var heliScale = 1f
+      var heliAlpha = 1f
 
       when (vipHelicopter.phase) {
         VipHeliPhase.APPROACHING_BUS -> {
           val t = vipHelicopter.phaseProgress.coerceIn(0f, 1f)
           val eased = 1f - (1f - t) * (1f - t) * (1f - t)
-          val entryStart = Offset(w * 1.24f, maxOf(h * 0.14f, startPos.y - h * 0.25f))
-          val entryEnd = Offset(startPos.x, startPos.y - hoverCablePx - heliH * 0.28f)
-          heliPos =
-            Offset(
-              entryStart.x + (entryEnd.x - entryStart.x) * eased,
-              entryStart.y + (entryEnd.y - entryStart.y) * eased,
-            )
-          bodyTiltDeg = -10f * (1f - eased)
+          val entryStartY = startPos.y - hoverCablePx - heliH * 0.28f - 90.dp.toPx()
+          val entryEndY = startPos.y - hoverCablePx - heliH * 0.28f
+          heliPos = Offset(startPos.x, entryStartY + (entryEndY - entryStartY) * eased)
+          heliScale = 1.28f - 0.28f * eased
+          heliAlpha = (t / 0.22f).coerceIn(0f, 1f)
+          phaseFlyLeft = busFlyLeft
+          bodyTiltDeg = busAlignedTiltDeg
           busPos = startPos
           busScaleLift = 1f
           busCarryFrac = 0f
@@ -2391,7 +2609,7 @@ fun PlayfieldEffectsOverlay(
         }
         VipHeliPhase.HOVER_GRABBING -> {
           val t = vipHelicopter.phaseProgress.coerceIn(0f, 1f)
-          val hoverBob = sin(t * PI * 2.0).toFloat() * 3.dp.toPx()
+          val hoverBob = sin(t * PI * 2.0).toFloat() * 2.5.dp.toPx()
           val lifted = (t * t) * liftHeightPx
           val curBusPos = Offset(startPos.x, startPos.y - lifted)
           busPos = curBusPos
@@ -2399,13 +2617,14 @@ fun PlayfieldEffectsOverlay(
           busCarryFrac = 0f
           cableAttachFrac = (t / 0.45f).coerceIn(0f, 1f)
           heliPos = Offset(startPos.x, startPos.y - hoverCablePx - heliH * 0.28f - lifted * 0.55f + hoverBob)
-          bodyTiltDeg = -3f * t
-          cableStartY = heliPos.y + heliH * 0.25f
+          phaseFlyLeft = busFlyLeft
+          bodyTiltDeg = busAlignedTiltDeg
+          cableStartY = heliPos.y
         }
         VipHeliPhase.CARRYING_TO_VIP -> {
           val t = vipHelicopter.phaseProgress.coerceIn(0f, 1f)
           val eased = t * t * (3f - 2f * t)
-          val arcLift = sin(t * PI).toFloat() * 44.dp.toPx()
+          val arcLift = sin(t * PI).toFloat() * 34.dp.toPx()
           val startLiftPos = Offset(startPos.x, startPos.y - liftHeightPx)
           val curBusPos =
             Offset(
@@ -2417,21 +2636,22 @@ fun PlayfieldEffectsOverlay(
           busCarryFrac = eased
           val curCable = carryCablePx * (1f - eased * 0.55f)
           heliPos = Offset(curBusPos.x, curBusPos.y - curCable - heliH * 0.24f)
-          cableStartY = heliPos.y + heliH * 0.25f
+          cableStartY = heliPos.y
           cableAttachFrac = (1f - ((t - 0.86f) / 0.14f).coerceIn(0f, 1f))
-          bodyTiltDeg = (if (flyLeft) -1f else 1f) * 11f * sin(t * PI).toFloat()
+          phaseFlyLeft = busFlyLeft
+          val targetCarryTilt = if (busFlyLeft) 0f else slotLayout.tiltDeg
+          bodyTiltDeg = busAlignedTiltDeg + (targetCarryTilt - busAlignedTiltDeg) * eased
         }
         VipHeliPhase.FLYING_AWAY -> {
           val t = vipHelicopter.phaseProgress.coerceIn(0f, 1f)
           val eased = t * t
-          val exitStart = Offset(destPos.x, destPos.y - carryCablePx * 0.45f - heliH * 0.24f)
-          val exitEnd = Offset(-w * 0.26f, h * 0.08f)
-          heliPos =
-            Offset(
-              exitStart.x + (exitEnd.x - exitStart.x) * eased,
-              exitStart.y + (exitEnd.y - exitStart.y) * eased,
-            )
-          bodyTiltDeg = -14f * (0.3f + 0.7f * eased)
+          val exitStartY = destPos.y - carryCablePx * 0.45f - heliH * 0.24f
+          val exitEndY = -heliH * 1.15f
+          heliPos = Offset(destPos.x, exitStartY + (exitEndY - exitStartY) * eased)
+          heliScale = 1f + 0.16f * eased
+          heliAlpha = (1f - ((t - 0.65f).coerceAtLeast(0f) / 0.35f)).coerceIn(0f, 1f)
+          phaseFlyLeft = busFlyLeft
+          bodyTiltDeg = if (busFlyLeft) 0f else slotLayout.tiltDeg
           busPos = null
           cableAttachFrac = 0f
         }
@@ -2486,6 +2706,7 @@ fun PlayfieldEffectsOverlay(
               angleOverrideDeg = airliftBus.effectiveAngleDeg + swayDeg,
               scaleMul = curScale,
               alpha = lotAlpha,
+              uprightMysteryGlyph = uprightMysteryGlyph,
             )
           } else {
             val lotSprite = assets.getBestIsoBusSprite(airliftBus.color, isoViewForDirection(airliftBus.direction))
@@ -2562,67 +2783,74 @@ fun PlayfieldEffectsOverlay(
       }
 
       // Draw glossy red/white helicopter body + spinning blue top rotor
-      withTransform({
-        translate(heliPos.x, heliPos.y)
-        rotate(degrees = bodyTiltDeg, pivot = Offset.Zero)
-      }) {
-        if (heliBody != null) {
-          withTransform({
-            if (flyLeft) scale(scaleX = -1f, scaleY = 1f, pivot = Offset.Zero)
-          }) {
-            drawImage(
-              image = heliBody,
-              dstOffset = IntOffset((-heliW * 0.5f).roundToInt(), (-heliH * 0.5f).roundToInt()),
-              dstSize = IntSize(heliW.roundToInt().coerceAtLeast(1), heliH.roundToInt().coerceAtLeast(1)),
-            )
-          }
-        }
-
-        if (rotorSheet != null) {
-          val cols = 4
-          val rows = 3
-          val cellW = rotorSheet.width / cols
-          val cellH = rotorSheet.height / rows
-          val mastX = (if (flyLeft) (0.5f - 0.5302f) else (0.5302f - 0.5f)) * heliW
-          val mastY = (0.0985f - 0.5f) * heliH
-          val rotorSize = heliW * 1.48f
-          val spinDeg = (vipHelicopter.rotorTimerSec * 1440f) % 360f
-          val frameCol = (vipHelicopter.rotorTimerSec * 24f).toInt() % 4
-
-          withTransform({
-            translate(mastX, mastY)
-            scale(scaleX = 1f, scaleY = 0.42f, pivot = Offset.Zero)
-            rotate(degrees = spinDeg, pivot = Offset.Zero)
-          }) {
-            drawImage(
-              image = rotorSheet,
-              srcOffset = IntOffset(frameCol * cellW, 2 * cellH),
-              srcSize = IntSize(cellW, cellH),
-              dstOffset = IntOffset((-rotorSize * 0.5f).roundToInt(), (-rotorSize * 0.5f).roundToInt()),
-              dstSize = IntSize(rotorSize.roundToInt().coerceAtLeast(1), rotorSize.roundToInt().coerceAtLeast(1)),
-              alpha = 0.72f,
-            )
-            drawImage(
-              image = rotorSheet,
-              srcOffset = IntOffset(frameCol * cellW, 1 * cellH),
-              srcSize = IntSize(cellW, cellH),
-              dstOffset = IntOffset((-rotorSize * 0.5f).roundToInt(), (-rotorSize * 0.5f).roundToInt()),
-              dstSize = IntSize(rotorSize.roundToInt().coerceAtLeast(1), rotorSize.roundToInt().coerceAtLeast(1)),
-              alpha = 0.92f,
-            )
+      if (heliAlpha > 0.01f) {
+        withTransform({
+          translate(heliPos.x, heliPos.y)
+          if (heliScale != 1f) scale(scaleX = heliScale, scaleY = heliScale, pivot = Offset.Zero)
+          rotate(degrees = bodyTiltDeg, pivot = Offset.Zero)
+        }) {
+          if (heliBody != null) {
+            withTransform({
+              if (phaseFlyLeft) scale(scaleX = -1f, scaleY = 1f, pivot = Offset.Zero)
+            }) {
+              drawImage(
+                image = heliBody,
+                dstOffset = IntOffset((-heliW * 0.5f).roundToInt(), (-heliH * 0.5f).roundToInt()),
+                dstSize = IntSize(heliW.roundToInt().coerceAtLeast(1), heliH.roundToInt().coerceAtLeast(1)),
+                alpha = heliAlpha,
+              )
+            }
           }
 
-          drawCircle(
-            color = Color(0xFFE2E8F0),
-            radius = (heliW * 0.032f).coerceAtLeast(2.dp.toPx()),
-            center = Offset(mastX, mastY),
-          )
-          drawCircle(
-            color = Color(0xFF1E3A8A),
-            radius = (heliW * 0.032f).coerceAtLeast(2.dp.toPx()),
-            center = Offset(mastX, mastY),
-            style = Stroke(width = 1.2.dp.toPx()),
-          )
+          if (rotorSheet != null) {
+            val cols = 4
+            val rows = 3
+            val cellW = rotorSheet.width / cols
+            val cellH = rotorSheet.height / rows
+            val mastX = (if (phaseFlyLeft) (0.5f - 0.525f) else (0.525f - 0.5f)) * heliW
+            val mastY = (0.104f - 0.5f) * heliH
+            val rotorSize = heliW * 1.54f
+            val spinDeg = (vipHelicopter.rotorTimerSec * 560f) % 360f
+            val blurCol = (vipHelicopter.rotorTimerSec * 20f).toInt() % 4
+            val bladeCol = (vipHelicopter.rotorTimerSec * 16f).toInt() % 3
+
+            withTransform({
+              translate(mastX, mastY)
+              scale(scaleX = 1f, scaleY = 0.40f, pivot = Offset.Zero)
+              rotate(degrees = spinDeg, pivot = Offset.Zero)
+            }) {
+              // Subtle high-speed blue rotor disc aura underneath
+              drawImage(
+                image = rotorSheet,
+                srcOffset = IntOffset(blurCol * cellW, 2 * cellH),
+                srcSize = IntSize(cellW, cellH),
+                dstOffset = IntOffset((-rotorSize * 0.5f).roundToInt(), (-rotorSize * 0.5f).roundToInt()),
+                dstSize = IntSize(rotorSize.roundToInt().coerceAtLeast(1), rotorSize.roundToInt().coerceAtLeast(1)),
+                alpha = 0.36f * heliAlpha,
+              )
+              // Clearly visible spinning 4-blade blue propeller
+              drawImage(
+                image = rotorSheet,
+                srcOffset = IntOffset(bladeCol * cellW, 1 * cellH),
+                srcSize = IntSize(cellW, cellH),
+                dstOffset = IntOffset((-rotorSize * 0.5f).roundToInt(), (-rotorSize * 0.5f).roundToInt()),
+                dstSize = IntSize(rotorSize.roundToInt().coerceAtLeast(1), rotorSize.roundToInt().coerceAtLeast(1)),
+                alpha = 0.96f * heliAlpha,
+              )
+            }
+
+            drawCircle(
+              color = Color(0xFFE2E8F0).copy(alpha = heliAlpha),
+              radius = (heliW * 0.034f).coerceAtLeast(2.dp.toPx()),
+              center = Offset(mastX, mastY),
+            )
+            drawCircle(
+              color = Color(0xFF1E3A8A).copy(alpha = heliAlpha),
+              radius = (heliW * 0.034f).coerceAtLeast(2.dp.toPx()),
+              center = Offset(mastX, mastY),
+              style = Stroke(width = 1.4.dp.toPx()),
+            )
+          }
         }
       }
     }

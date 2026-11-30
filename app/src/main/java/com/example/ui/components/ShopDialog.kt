@@ -84,6 +84,8 @@ fun ShopDialog(
   onUnlockNoAds: () -> Unit = {},
   onClaimNoAdsPack: () -> Unit = onUnlockNoAds,
   onClaimSmallPack: () -> Unit = onClaimFreeCoins,
+  showNotEnoughCoins: Boolean = false,
+  notEnoughCoinsEventId: Long = 0L,
   onDismiss: () -> Unit,
 ) {
   BackHandler(onBack = onDismiss)
@@ -192,6 +194,12 @@ fun ShopDialog(
         }
       }
     }
+
+    NotEnoughCoinsBannerOverlay(
+      visible = showNotEnoughCoins,
+      eventId = notEnoughCoinsEventId,
+      modifier = Modifier.align(Alignment.Center),
+    )
   }
 }
 
